@@ -84,6 +84,64 @@ public final class SixFaceVoxel {
         return brushes.get(VoxelAddress.normalizeFace(face));
     }
 
+    public void setCell(String face, int u, int v, int argb) {
+        String f = VoxelAddress.normalizeFace(face);
+        if (u < 0 || v < 0 || u >= grid || v >= grid) {
+            return;
+        }
+        faces.get(f)[v][u] = argb;
+        int a = (argb >>> 24) & 0xff;
+        masks.get(f)[v][u] = a > 16;
+        brushes.get(f)[v][u] = masks.get(f)[v][u] ? hex(argb) : null;
+    }
+
+    public int faceHash(String face) {
+        int h = 1;
+        int[][] cells = face(face);
+        boolean[][] m = mask(face);
+        for (int v = 0; v < grid; v++) {
+            for (int u = 0; u < grid; u++) {
+                h = 31 * h + (m[v][u] ? cells[v][u] : 0);
+            }
+        }
+        return h;
+    }
+
+    public boolean facesUnique() {
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        for (String f : VoxelAddress.FACES) {
+            if (!faceTouched(f)) {
+                return false;
+            }
+            if (!seen.add(faceHash(f))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public boolean faceTouched(String face) {
+        boolean[][] m = mask(face);
+        for (boolean[] row : m) {
+            for (boolean b : row) {
+                if (b) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public java.util.List<String> slimRow(String face, int v) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        int row = Math.max(0, Math.min(grid - 1, v));
+        int[][] cells = this.face(face);
+        for (int u = 0; u < grid; u++) {
+            out.add(hex(cells[row][u]));
+        }
+        return out;
+    }
+
     public boolean sixFacesTouched() {
         for (String face : VoxelAddress.FACES) {
             boolean any = false;

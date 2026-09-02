@@ -33,9 +33,14 @@ public final class CraftpressorDb implements AutoCloseable {
     }
 
     public void migrate() {
-        try (InputStream in = CraftpressorDb.class.getResourceAsStream("/db/migration/V1__init.sql")) {
+        applySqlResource("/db/migration/V1__init.sql");
+        applySqlResource("/db/migration/V2__iso_tree.sql");
+    }
+
+    private void applySqlResource(String resource) {
+        try (InputStream in = CraftpressorDb.class.getResourceAsStream(resource)) {
             if (in == null) {
-                throw new IllegalStateException("missing V1__init.sql");
+                throw new IllegalStateException("missing " + resource);
             }
             String sql = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             try (var st = conn.createStatement()) {
@@ -47,7 +52,7 @@ public final class CraftpressorDb implements AutoCloseable {
                 }
             }
         } catch (Exception e) {
-            throw new IllegalStateException("schema migrate failed", e);
+            throw new IllegalStateException("schema migrate failed: " + resource, e);
         }
     }
 
@@ -345,6 +350,217 @@ public final class CraftpressorDb implements AutoCloseable {
             }
         }
         return rows;
+    }
+
+    public void upsertIsoPoint(
+            String id,
+            String artworkId,
+            String pointId,
+            String label,
+            String kind,
+            String viewsJson,
+            Double x,
+            Double y,
+            Double z)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                """
+                INSERT INTO iso_common_points
+                  (id, artwork_id, point_id, label, kind, views_json, x, y, z)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(artwork_id, point_id) DO UPDATE SET
+                  label = excluded.label,
+                  kind = excluded.kind,
+                  views_json = excluded.views_json,
+                  x = excluded.x,
+                  y = excluded.y,
+                  z = excluded.z
+                """)) {
+            ps.setString(1, id);
+            ps.setString(2, artworkId);
+            ps.setString(3, pointId);
+            ps.setString(4, label);
+            ps.setString(5, kind);
+            ps.setString(6, viewsJson);
+            if (x == null) {
+                ps.setNull(7, java.sql.Types.REAL);
+            } else {
+                ps.setDouble(7, x);
+            }
+            if (y == null) {
+                ps.setNull(8, java.sql.Types.REAL);
+            } else {
+                ps.setDouble(8, y);
+            }
+            if (z == null) {
+                ps.setNull(9, java.sql.Types.REAL);
+            } else {
+                ps.setDouble(9, z);
+            }
+            ps.executeUpdate();
+        }
+    }
+
+    public List<Map<String, Object>> listIsoPoints(String artworkId) throws SQLException {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, artwork_id, point_id, label, kind, views_json, x, y, z, created_at "
+                        + "FROM iso_common_points WHERE artwork_id = ? ORDER BY point_id")) {
+            ps.setString(1, artworkId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("id", rs.getString("id"));
+                    row.put("artworkId", rs.getString("artwork_id"));
+                    row.put("pointId", rs.getString("point_id"));
+                    row.put("label", rs.getString("label"));
+                    row.put("kind", rs.getString("kind"));
+                    row.put("viewsJson", rs.getString("views_json"));
+                    row.put("x", rs.getObject("x"));
+                    row.put("y", rs.getObject("y"));
+                    row.put("z", rs.getObject("z"));
+                    row.put("createdAt", rs.getString("created_at"));
+                    rows.add(row);
+                }
+            }
+        }
+        return rows;
+    }
+
+    public void replaceAnimTree(String artworkId, int t, List<Map<String, Object>> nodes) throws SQLException {
+        conn.setAutoCommit(false);
+        try {
+            try (PreparedStatement del = conn.prepareStatement(
+                    "DELETE FROM anim_tree_nodes WHERE artwork_id = ? AND t = ?")) {
+                del.setString(1, artworkId);
+                del.setInt(2, t);
+                del.executeUpdate();
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    """
+                    INSERT INTO anim_tree_nodes
+                      (id, artwork_id, t, node_id, parent_id, quad_path, hull_json, mesh_blob_ref, content_hash, dirty)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                    """)) {
+                for (Map<String, Object> n : nodes) {
+                    ps.setString(1, String.valueOf(n.get("id")));
+                    ps.setString(2, artworkId);
+                    ps.setInt(3, t);
+                    ps.setString(4, String.valueOf(n.get("nodeId")));
+                    Object parent = n.get("parentId");
+                    if (parent == null) {
+                        ps.setNull(5, java.sql.Types.VARCHAR);
+                    } else {
+                        ps.setString(5, String.valueOf(parent));
+                    }
+                    ps.setString(6, String.valueOf(n.get("quadPath")));
+                    ps.setString(7, n.get("hullJson") == null ? null : String.valueOf(n.get("hullJson")));
+                    ps.setString(8, n.get("meshBlobRef") == null ? null : String.valueOf(n.get("meshBlobRef")));
+                    ps.setString(9, n.get("contentHash") == null ? null : String.valueOf(n.get("contentHash")));
+                    ps.setInt(10, Boolean.TRUE.equals(n.get("dirty")) ? 1 : 0);
+                    ps.executeUpdate();
+                }
+            }
+            conn.commit();
+        } catch (SQLException e) {
+            conn.rollback();
+            throw e;
+        } finally {
+            conn.setAutoCommit(true);
+        }
+    }
+
+    public List<Map<String, Object>> listAnimTree(String artworkId, int t) throws SQLException {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, artwork_id, t, node_id, parent_id, quad_path, hull_json, mesh_blob_ref, content_hash, dirty "
+                        + "FROM anim_tree_nodes WHERE artwork_id = ? AND t = ? ORDER BY quad_path")) {
+            ps.setString(1, artworkId);
+            ps.setInt(2, t);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("id", rs.getString("id"));
+                    row.put("artworkId", rs.getString("artwork_id"));
+                    row.put("t", rs.getInt("t"));
+                    row.put("nodeId", rs.getString("node_id"));
+                    row.put("parentId", rs.getString("parent_id"));
+                    row.put("quadPath", rs.getString("quad_path"));
+                    row.put("hullJson", rs.getString("hull_json"));
+                    row.put("meshBlobRef", rs.getString("mesh_blob_ref"));
+                    row.put("contentHash", rs.getString("content_hash"));
+                    row.put("dirty", rs.getInt("dirty") == 1);
+                    rows.add(row);
+                }
+            }
+        }
+        return rows;
+    }
+
+    public void upsertJoinSpec(String artworkId, int t, String specJson) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                """
+                INSERT INTO iso_join_specs (artwork_id, t, spec_json) VALUES (?,?,?)
+                ON CONFLICT(artwork_id, t) DO UPDATE SET spec_json = excluded.spec_json
+                """)) {
+            ps.setString(1, artworkId);
+            ps.setInt(2, t);
+            ps.setString(3, specJson);
+            ps.executeUpdate();
+        }
+    }
+
+    public String getJoinSpec(String artworkId, int t) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT spec_json FROM iso_join_specs WHERE artwork_id = ? AND t = ?")) {
+            ps.setString(1, artworkId);
+            ps.setInt(2, t);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    public List<Map<String, Object>> listVoxelAddresses(String artworkId, Integer t) throws SQLException {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        String sql = t == null
+                ? "SELECT address, face, u, v, t, color_hex, brush_id, mask FROM voxel_addresses WHERE artwork_id = ?"
+                : "SELECT address, face, u, v, t, color_hex, brush_id, mask FROM voxel_addresses WHERE artwork_id = ? AND t = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, artworkId);
+            if (t != null) {
+                ps.setInt(2, t);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("address", rs.getString("address"));
+                    row.put("face", rs.getString("face"));
+                    row.put("u", rs.getInt("u"));
+                    row.put("v", rs.getInt("v"));
+                    row.put("t", rs.getObject("t"));
+                    row.put("colorHex", rs.getString("color_hex"));
+                    row.put("brushId", rs.getString("brush_id"));
+                    row.put("mask", rs.getInt("mask") == 1);
+                    rows.add(row);
+                }
+            }
+        }
+        return rows;
+    }
+
+    public void updateChunkTree(String chunkKey, Integer parentId, String quadPath) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE semantic_chunks SET parent_id = ?, quad_path = ? WHERE chunk_key = ?")) {
+            if (parentId == null) {
+                ps.setNull(1, java.sql.Types.INTEGER);
+            } else {
+                ps.setInt(1, parentId);
+            }
+            ps.setString(2, quadPath);
+            ps.setString(3, chunkKey);
+            ps.executeUpdate();
+        }
     }
 
     private static double entropyHint(int argb) {

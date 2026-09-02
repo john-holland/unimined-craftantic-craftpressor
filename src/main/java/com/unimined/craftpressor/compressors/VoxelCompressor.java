@@ -29,14 +29,27 @@ public final class VoxelCompressor {
             Integer t,
             int grid)
             throws Exception {
+        return compress(input, mediaType, artworkId, currentFace, t, grid, true);
+    }
+
+    public CompressionLoop.Result compress(
+            Path input,
+            String mediaType,
+            String artworkId,
+            String currentFace,
+            Integer t,
+            int grid,
+            boolean cloneNeighbors)
+            throws Exception {
         BufferedImage src = loadOrPlaceholder(input);
         SixFaceVoxel art = new SixFaceVoxel(artworkId, grid, t);
         String face = VoxelAddress.normalizeFace(currentFace);
         art.ingestImage(face, src);
-        // Infer slim neighbor defaults from the same pixelation so six-face checklist can start.
-        for (String other : VoxelAddress.FACES) {
-            if (!other.equals(face)) {
-                art.ingestImage(other, src);
+        if (cloneNeighbors) {
+            for (String other : VoxelAddress.FACES) {
+                if (!other.equals(face)) {
+                    art.ingestImage(other, src);
+                }
             }
         }
         db.storeVoxelArt(art, mediaType);
