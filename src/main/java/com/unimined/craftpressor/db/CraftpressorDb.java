@@ -35,6 +35,8 @@ public final class CraftpressorDb implements AutoCloseable {
     public void migrate() {
         applySqlResource("/db/migration/V1__init.sql");
         applySqlResource("/db/migration/V2__iso_tree.sql");
+        applySqlResource("/db/migration/V3__lemma_flags.sql");
+        applySqlResource("/db/migration/V4__mesh_rig.sql");
     }
 
     private void applySqlResource(String resource) {
